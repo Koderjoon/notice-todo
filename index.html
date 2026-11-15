@@ -49,6 +49,8 @@
   .acts { margin-top: 8px; display: flex; gap: 6px; }
   .acts button { border: 1px solid var(--line); background: transparent; color: var(--sub);
                  border-radius: 6px; padding: 2px 10px; font-size: 12px; }
+  .golink { display: inline-block; margin-top: 8px; padding: 6px 12px; border-radius: 8px; background: var(--ink); color: var(--bg);
+            font-size: 13px; font-weight: 600; text-decoration: none; }
   .msg { color: var(--sub); padding: 32px 16px; text-align: center; }
   .msg input { width: 100%; margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px;
                background: var(--card); color: var(--ink); font-size: 15px; }
@@ -126,6 +128,8 @@
     <select id="fRoom"></select>
     <label>메모 (장소·준비물·대상 등)</label>
     <textarea id="fDetail" maxlength="500"></textarea>
+    <label>링크 (구글 시트·폼 등, 없으면 비워두기)</label>
+    <input id="fLink" type="url" inputmode="url" maxlength="1000" placeholder="https://">
     <div class="err" id="fErr"></div>
     <div class="foot">
       <button class="ghost" onclick="closeEdit()">취소</button>
@@ -183,6 +187,14 @@
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function safeUrl(u) { u = String(u || '').trim(); return /^https?:\/\//i.test(u) ? u : ''; }
+  function linkLabel(u) {
+    if (/docs\.google\.com\/spreadsheets/.test(u)) return '구글 시트';
+    if (/docs\.google\.com\/forms|forms\.gle/.test(u)) return '구글 폼';
+    if (/docs\.google\.com\/document/.test(u)) return '구글 문서';
+    if (/naver\.me|form\.naver\.com/.test(u)) return '네이버 폼';
+    return '링크';
+  }
   function dayStart(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 
   function parseDue(s) {
@@ -334,6 +346,7 @@
       '<div class="body"><div class="title">' + esc(t.title) + '</div>' +
       '<div class="time">' + time + '</div>' +
       (t.detail ? '<div class="detail">' + esc(t.detail) + '</div>' : '') +
+      (safeUrl(t.link) ? '<a class="golink" href="' + esc(safeUrl(t.link)) + '" target="_blank" rel="noopener noreferrer">' + linkLabel(t.link) + ' 열기 ↗</a>' : '') +
       (tags ? '<div class="tags">' + tags + '</div>' : '') + acts + '</div></div>';
   }
 
@@ -346,6 +359,7 @@
     document.getElementById('fDate').value = d ? d.date : '';
     document.getElementById('fTime').value = d ? d.hm : '';
     document.getElementById('fDetail').value = editing ? editing.detail : '';
+    document.getElementById('fLink').value = editing ? (editing.link || '') : '';
     var rooms = (DATA.rooms || []).slice();
     if (editing && editing.room && rooms.indexOf(editing.room) === -1) rooms.push(editing.room);
     document.getElementById('fRoom').innerHTML = rooms.concat(['기타']).map(function (r) {
@@ -364,7 +378,8 @@
     var room = document.getElementById('fRoom').value;
     post({ type: editing ? 'edit' : 'add', id: editing ? editing.id : '', title: title,
            due: date + (time ? ' ' + time : ''), room: room === '기타' ? '' : room,
-           detail: document.getElementById('fDetail').value.trim() }, 'task');
+           detail: document.getElementById('fDetail').value.trim(),
+           link: document.getElementById('fLink').value.trim() }, 'task');
   }
 
   function del(id) {

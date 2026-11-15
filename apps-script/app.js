@@ -40,7 +40,7 @@ const CONFIG = {
 const TZ = 'Asia/Seoul';
 const SH_TASK = 'tasks';
 const SH_HIDDEN = 'hidden';
-const TASK_HEAD = ['id', 'title', 'due', 'room', 'detail', 'status', 'created', 'updated', 'source', 'src', 'repeat'];
+const TASK_HEAD = ['id', 'title', 'due', 'room', 'detail', 'status', 'created', 'updated', 'source', 'src', 'repeat', 'link'];
 const HIDDEN_HEAD = ['src', 'titleKey', 'dueDate', 'title', 'created'];
 const SH_SUP = 'supplies';
 const SUP_HEAD = ['id', 'subject', 'date', 'items', 'detail', 'room', 'status', 'updated', 'source', 'src'];
@@ -125,10 +125,12 @@ function adminOp_(b) {
   const due = normDue_(b.due);
   const detail = String(b.detail || '').trim().slice(0, 500);
   const room = String(b.room || '').trim().slice(0, 40);
+  const link = safeLink_(b.link);
+  if (String(b.link || '').trim() && !link) return { ok: false, error: '링크는 http:// 또는 https:// 로 시작해야 합니다' };
 
   if (b.type === 'add') {
     if (!title || !due) return { ok: false, error: '제목과 날짜는 꼭 필요합니다' };
-    appendText_(sh, [newId_(), title, due, room, detail, 'open', now, now, 'manual', '']);
+    appendText_(sh, [newId_(), title, due, room, detail, 'open', now, now, 'manual', '', '', link]);
     return { ok: true };
   }
 
@@ -143,11 +145,12 @@ function adminOp_(b) {
     if (t.source === 'manual') {
       sh.getRange(row + 1, 2, 1, 4).setNumberFormat('@').setValues([[title, due, room, detail]]);
       sh.getRange(row + 1, 8).setValue(now);
+      sh.getRange(row + 1, 12).setNumberFormat('@').setValue(link);
     } else {
       // 자동 항목을 고치면: 원래 것은 숨기고, 고친 내용은 '직접 입력'으로 따로 보관
       hide_(t);
       sh.getRange(row + 1, 6).setValue('replaced');
-      appendText_(sh, [newId_(), title, due, room, detail, 'open', now, now, 'manual', t.src]);
+      appendText_(sh, [newId_(), title, due, room, detail, 'open', now, now, 'manual', t.src, t.repeat, link]);
     }
     return { ok: true };
   }
@@ -262,7 +265,7 @@ function pageData_() {
   }).sort(function (a, b) { return dueEnd_(a.due) - dueEnd_(b.due); })
     .map(function (t) {
       return { id: t.id, title: t.title, due: t.due, room: t.room, detail: t.detail, manual: t.source === 'manual',
-               repeat: t.repeat || '' };
+               repeat: t.repeat || '', link: t.link || '' };
     });
   const today = fmt_(new Date()).slice(0, 10);
   const supplies = readSupplies_().filter(function (x) {
@@ -460,6 +463,13 @@ function rebuildRoom_(room, messages) {
     if (ok) props.setProperty(sweepKey, today);
   }
 
+  // 링크 없는 기존 항목: 원본 공지에 링크가 하나뿐이면 그 링크를 붙임
+  const byKey = {};
+  msgs.forEach(function (m) { byKey[m.key] = m; });
+  list.forEach(function (t) {
+    if (!t.link && t.src && byKey[t.src]) t.link = pickLink_('', byKey[t.src], []);
+  });
+
   const open = list.filter(function (t) { return t.status === 'open' && t.due; });
   writeAutoTasks_(room, open);
   if (CONFIG.SUPPLIES) writeAutoSupplies_(room, slist.filter(function (x) { return x.status === 'open' && x.items; }));
@@ -541,6 +551,28 @@ function resetRoomState() {
 
 function taskForPrompt_(t) { return { id: t.id, title: t.title, due: t.due || null, detail: t.detail }; }
 
+/* 링크는 http(s)만 허용 */
+function safeLink_(v) {
+  const s = String(v == null ? '' : v).trim();
+  return /^https?:\/\/[^\s<>"']+$/i.test(s) ? s.slice(0, 1000) : '';
+}
+function urlsIn_(text) {
+  return (String(text || '').match(/https?:\/\/[^\s<>"']+/gi) || []).map(function (u) { return u.replace(/[.,!?)\]]+$/, ''); });
+}
+/* AI가 고른 링크는 실제 메시지에 있는 주소일 때만 인정. 없으면 원본 메시지에 링크가 하나뿐일 때 그것을 사용 */
+function pickLink_(aiLink, srcMsg, batch) {
+  const want = safeLink_(aiLink);
+  if (want) {
+    const found = batch.some(function (m) { return urlsIn_(m.text).indexOf(want) !== -1; });
+    if (found) return want;
+  }
+  if (srcMsg) {
+    const urls = urlsIn_(srcMsg.text);
+    if (urls.length === 1) return safeLink_(urls[0]);
+  }
+  return '';
+}
+
 function applyOpsMem_(list, ops, batch, room) {
   const now = fmt_(new Date());
   ops.forEach(function (op) {
@@ -549,6 +581,7 @@ function applyOpsMem_(list, ops, batch, room) {
       if (!due) return;
       const src = batch[Number(op.src)] ? batch[Number(op.src)].key : '';
       list.push({ id: newId_(), title: String(op.title).slice(0, 60), due: due, room: room, repeat: op.repeat === 'weekly' ? 'weekly' : '',
+                  link: pickLink_(op.link, batch[Number(op.src)], batch),
                   detail: String(op.detail || ''), status: 'open', created: now, updated: now,
                   source: 'auto', src: src });
     } else if (op.op === 'update') {
@@ -557,6 +590,7 @@ function applyOpsMem_(list, ops, batch, room) {
       if (op.title) t.title = String(op.title).slice(0, 60);
       if (op.due) { const d = normDue_(op.due); if (d) t.due = d; }
       if (op.detail) t.detail = String(op.detail);
+      if (op.link) { const l = pickLink_(op.link, null, batch); if (l) t.link = l; }
     } else if (op.op === 'cancel') {
       const t = list.filter(function (x) { return x.id === op.id; })[0];
       if (t) t.status = 'cancelled';
@@ -629,7 +663,7 @@ function writeAutoTasks_(room, newTasks) {
       keep.push(pad_(vals[i]));
     }
     newTasks.forEach(function (t) {
-      keep.push([t.id, t.title, t.due, t.room, t.detail, 'open', t.created, t.updated, 'auto', t.src, t.repeat === 'weekly' ? 'weekly' : '']);
+      keep.push([t.id, t.title, t.due, t.room, t.detail, 'open', t.created, t.updated, 'auto', t.src, t.repeat === 'weekly' ? 'weekly' : '', safeLink_(t.link)]);
     });
     if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, TASK_HEAD.length).clearContent();
     if (keep.length) sh.getRange(2, 1, keep.length, TASK_HEAD.length).setNumberFormat('@').setValues(keep);
@@ -661,6 +695,7 @@ function buildPrompt_(known, msgs, knownSup) {
     '## 규칙',
     '- 대상: 마감기한이나 날짜가 있는 모든 것. 제출·과제·레포트·자체평가, 검사·재검, 신청·접수·참가 신청, 설문·수요조사·링크/시트 작성, 투표, 공동구매·주문, 회비·납부·환불, 서명·확인, 댓글/선착순 신청, 사진·서류 제출, 실습/시험/특강/학회/행사 일정, 출결 관련 지시.',
     '- 희망자만 하는 것(선택 사항)이라도 마감이 있으면 add 하고 detail 맨 앞에 "희망자만"이라고 적어라.',
+    '- 그 일을 하려면 열어야 하는 링크(구글 시트·설문 폼·신청 페이지 등)가 메시지에 있으면 link에 그 주소를 글자 하나 바꾸지 말고 그대로 넣어라. 링크가 여러 개면 그 일에 해당하는 것 하나만. 없으면 link는 "".',
     '- "매주 ○요일까지", "매주 ○요일 ○시"처럼 매주 반복되는 마감은 메시지 time 이후 처음 오는 그 요일을 due로 add 하고 "repeat":"weekly"를 넣어라.',
     '- 투표 안내(예: "○일 ○시까지 투표 부탁드립니다")는 "○○ 투표" 제목으로 add 하라. "톡게시판 \'투표\'" 같은 시스템 줄은 날짜가 없으면 무시해도 된다(따로 처리함).',
     '- 날짜가 명확히 제시된 것만 add 하라. "추후 공지", "곧", "빠른 시일 내" 처럼 날짜 자체를 특정할 수 없으면 add 하지 마라.',
@@ -685,7 +720,7 @@ function buildPrompt_(known, msgs, knownSup) {
     '',
     ...supRules,
     '## 출력 (JSON만, 설명 금지)',
-    '{"ops":[{"op":"add","src":0,"title":"","due":"","detail":"","repeat":""},{"op":"update","id":"","title":"","due":"","detail":""},{"op":"cancel","id":""}' +
+    '{"ops":[{"op":"add","src":0,"title":"","due":"","detail":"","repeat":"","link":""},{"op":"update","id":"","title":"","due":"","detail":"","link":""},{"op":"cancel","id":""}' +
       (on ? ',\n {"op":"supply","src":0,"subject":"","date":null,"items":"","detail":""},{"op":"supply_update","id":"","date":null,"items":"","detail":""},{"op":"supply_cancel","id":""}' : '') + ']}',
     '없으면 {"ops":[]}',
     '',
@@ -880,7 +915,7 @@ function appendText_(sh, row) {
 function rowToTask_(r) {
   return { id: String(r[0]), title: String(r[1]), due: normDue_(dateCell_(r[2])), room: String(r[3] || ''),
            detail: String(r[4] || ''), status: String(r[5] || 'open'), created: cell_(r[6]), updated: cell_(r[7]),
-           source: String(r[8] || 'auto'), src: String(r[9] || ''), repeat: String(r[10] || '') };
+           source: String(r[8] || 'auto'), src: String(r[9] || ''), repeat: String(r[10] || ''), link: safeLink_(r[11]) };
 }
 
 function readTasks_() {
