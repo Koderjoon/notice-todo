@@ -32,8 +32,13 @@
   h2 { font-size: 13px; color: var(--sub); font-weight: 600; margin: 16px 0 6px; }
   .item { display: flex; gap: 14px; padding: 12px; background: var(--card);
           border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; }
-  .when { flex: none; width: 64px; text-align: center; border-right: 1px solid var(--line); padding-right: 12px; }
-  .md { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+  .when { flex: none; width: 58px; text-align: center; border-right: 1px solid var(--line); padding-right: 12px;
+          display: flex; flex-direction: column; justify-content: center; }
+  .md { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+  .dayhd { display: flex; align-items: baseline; gap: 8px; margin: 18px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); }
+  .dayhd .dt { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .dayhd .dd { margin: 0; font-size: 13px; }
+  .dayhd .cnt { margin-left: auto; font-size: 12px; color: var(--sub); }
   .wd { font-size: 12px; color: var(--sub); }
   .dd { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 700; }
   .hot { color: var(--hot); } .warm { color: var(--warm); }
@@ -219,17 +224,17 @@
     document.getElementById('syncBtn').style.display = DATA.admin ? '' : 'none';
     if (TAB === 'sup') return renderSup();
     var now = new Date(), today = dayStart(now);
-    var groups = { today: [], tomorrow: [], week: [], later: [] };
+    var byDay = {}, dayKeys = [];             // 날짜 하나당 묶음 하나
     DATA.tasks.forEach(function (t) {
       var d = parseDue(t.due);
       if (!d || d.end < now) return;          // 날짜 없거나 지난 건 숨김
       t._d = d;
       t._diff = Math.round((d.day - today) / 864e5);
-      var g = t._diff === 0 ? 'today' : t._diff === 1 ? 'tomorrow' : t._diff <= 7 ? 'week' : 'later';
-      groups[g].push(t);
+      if (!byDay[d.date]) { byDay[d.date] = []; dayKeys.push(d.date); }
+      byDay[d.date].push(t);
     });
+    dayKeys.sort();
 
-    var labels = [['today', '오늘'], ['tomorrow', '내일'], ['week', '7일 이내'], ['later', '그 이후']];
     var html = '';
     var polls = DATA.polls || [];
     if (polls.length) {                       // 카톡 투표: 마감 시각을 알 수 없어 '진행 중'으로만 표시
@@ -243,10 +248,15 @@
       });
       html += '</section>';
     }
-    labels.forEach(function (l) {
-      var arr = groups[l[0]].sort(function (a, b) { return a._d.end - b._d.end; });
-      if (!arr.length) return;
-      html += '<section><h2>' + l[1] + ' · ' + arr.length + '</h2>';
+    dayKeys.forEach(function (k) {
+      // 시각 있는 일정을 시간순으로 먼저, 시각 미정은 그날 맨 뒤
+      var arr = byDay[k].sort(function (a, b) { return a._d.end - b._d.end; });
+      var d = arr[0]._d.day, diff = arr[0]._diff;
+      var dd = diff === 0 ? '오늘' : diff === 1 ? '내일' : 'D-' + diff;
+      var cls = diff === 0 ? 'hot' : diff <= 2 ? 'warm' : '';
+      html += '<section><div class="dayhd"><span class="dt">' + (d.getMonth() + 1) + '/' + d.getDate() +
+              ' (' + WD[d.getDay()] + ')</span><span class="dd ' + cls + '">' + dd + '</span>' +
+              '<span class="cnt">' + arr.length + '건</span></div>';
       arr.forEach(function (t) { html += itemHtml(t); });
       html += '</section>';
     });
@@ -329,22 +339,17 @@
   }
 
   function itemHtml(t) {
-    var d = t._d.day;
-    var dd = t._diff === 0 ? 'D-day' : 'D-' + t._diff;
-    var cls = t._diff === 0 ? 'hot' : t._diff <= 2 ? 'warm' : '';
-    var time = t._d.hm ? '<b>' + t._d.hm + '</b>' + (t._diff === 0 ? ' 까지' : '')
-                       : '<span class="none">시각 미정 (당일 중)</span>';
+    // 날짜는 묶음 제목에 있으므로 왼쪽 칸에는 시각만
+    var when = t._d.hm ? '<div class="md">' + t._d.hm + '</div>'
+                       : '<div class="wd">시각<br>미정</div>';
     var tags = (t.room ? '<span class="tag">' + esc(t.room) + '</span>' : '') +
                (t.repeat === 'weekly' ? '<span class="tag">매주 반복</span>' : '') +
                (t.manual ? '<span class="tag mine">직접 입력</span>' : '');
     var acts = DATA.admin ? '<div class="acts"><button onclick="openEdit(\'' + esc(t.id) + '\')">수정</button>' +
                '<button onclick="del(\'' + esc(t.id) + '\')">삭제</button></div>' : '';
     return '<div class="item">' +
-      '<div class="when"><div class="md">' + (d.getMonth() + 1) + '/' + d.getDate() + '</div>' +
-      '<div class="wd">' + WD[d.getDay()] + '요일</div>' +
-      '<div class="dd ' + cls + '">' + dd + '</div></div>' +
+      '<div class="when">' + when + '</div>' +
       '<div class="body"><div class="title">' + esc(t.title) + '</div>' +
-      '<div class="time">' + time + '</div>' +
       (t.detail ? '<div class="detail">' + esc(t.detail) + '</div>' : '') +
       (safeUrl(t.link) ? '<a class="golink" href="' + esc(safeUrl(t.link)) + '" target="_blank" rel="noopener noreferrer">' + linkLabel(t.link) + ' 열기 ↗</a>' : '') +
       (tags ? '<div class="tags">' + tags + '</div>' : '') + acts + '</div></div>';
