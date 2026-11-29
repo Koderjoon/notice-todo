@@ -416,14 +416,24 @@ function rebuildRoom_(room, messages) {
   const sweepKey = 'sweep_' + room;
   const needSweep = !full && props.getProperty(sweepKey) !== today;   // 하루 한 번 놓친 항목 재확인
 
-  if (!full && !todo.length && !needSweep) {
-    props.setProperty('lastSync', fmt_(new Date()));
-    return room + ': 새 메시지 없음 (변경 없음)';
-  }
-
   let list = full ? [] : readTasks_().filter(function (t) {
     return t.source !== 'manual' && t.room === room && t.status === 'open';
   });
+  const byKey = {};
+  msgs.forEach(function (m) { byKey[m.key] = m; });
+  // 기존 항목 중 원문에 적힌 날짜와 다르게 저장된 것 바로잡기
+  let fixedN = 0;
+  list.forEach(function (t) {
+    if (t.src && byKey[t.src]) {
+      const d = fixDueBySource_(t.due, byKey[t.src]);
+      if (d !== t.due) { t.due = d; fixedN++; }
+    }
+  });
+
+  if (!full && !todo.length && !needSweep && !fixedN) {
+    props.setProperty('lastSync', fmt_(new Date()));
+    return room + ': 새 메시지 없음 (변경 없음)';
+  }
   let slist = [];
   for (let i = 0; i < todo.length; i += CONFIG.BATCH) {
     const batch = todo.slice(i, i + CONFIG.BATCH).map(function (m, j) { m.i = j; return m; });
@@ -464,8 +474,6 @@ function rebuildRoom_(room, messages) {
   }
 
   // 링크 없는 기존 항목: 원본 공지에 링크가 하나뿐이면 그 링크를 붙임
-  const byKey = {};
-  msgs.forEach(function (m) { byKey[m.key] = m; });
   list.forEach(function (t) {
     if (!t.link && t.src && byKey[t.src]) t.link = pickLink_('', byKey[t.src], []);
   });
@@ -551,6 +559,43 @@ function resetRoomState() {
 
 function taskForPrompt_(t) { return { id: t.id, title: t.title, due: t.due || null, detail: t.detail }; }
 
+/* 원문에 '11/29', '11월 29일', '11.29(일)'처럼 날짜가 직접 적혀 있는데
+ * AI가 그중 어느 것도 아닌 날짜를 적었으면, 원문 날짜(여럿이면 가장 가까운 것)로 바로잡음. 시각은 유지 */
+function explicitDates_(text, msgTime) {
+  const t = String(text || '').replace(/https?:\/\/\S+/gi, ' ');
+  const base = String(msgTime || fmt_(new Date()));
+  const y0 = Number(base.slice(0, 4)), m0 = Number(base.slice(5, 7));
+  const out = [];
+  const push = function (mo, d) {
+    mo = Number(mo); d = Number(d);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return;
+    let y = y0;
+    if (mo < m0 - 6) y++; else if (mo > m0 + 6) y--;           // 연말·연초 넘어가는 경우
+    const s = y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+    if (out.indexOf(s) === -1) out.push(s);
+  };
+  let m;
+  const re1 = /(^|[^\d\/.#-])(\d{1,2})\s*\/\s*(\d{1,2})(?![\d\/])/g;        // 11/29
+  while ((m = re1.exec(t))) push(m[2], m[3]);
+  const re2 = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/g;                              // 11월 29일
+  while ((m = re2.exec(t))) push(m[1], m[2]);
+  const re3 = /(^|[^\d.])(\d{1,2})\.(\d{1,2})\s*\(?\s*[월화수목금토일]/g;       // 11.29(일)
+  while ((m = re3.exec(t))) push(m[2], m[3]);
+  return out;
+}
+function fixDueBySource_(due, srcMsg) {
+  if (!due || !srcMsg) return due;
+  const dates = explicitDates_(srcMsg.text, srcMsg.time);
+  const day = String(due).slice(0, 10);
+  if (!dates.length || dates.indexOf(day) !== -1) return due;
+  // '다음날까지', '3일 후' 처럼 적힌 날짜에서 계산하는 표현이 있으면 AI 판단을 그대로 둠
+  if (/다음\s*날|익일|전날|하루\s*전|이틀|\d+\s*일\s*(후|뒤|전)|당일\s*(밤|자정)/.test(String(srcMsg.text))) return due;
+  const dist = function (a) { return Math.abs(new Date(a) - new Date(day)); };
+  const best = dates.slice().sort(function (a, b) { return dist(a) - dist(b); })[0];
+  if (dist(best) > 3 * 864e5) return due;                      // 너무 멀면 다른 일정일 수 있으니 그대로
+  return best + String(due).slice(10);
+}
+
 /* 링크는 http(s)만 허용 */
 function safeLink_(v) {
   const s = String(v == null ? '' : v).trim();
@@ -577,8 +622,9 @@ function applyOpsMem_(list, ops, batch, room) {
   const now = fmt_(new Date());
   ops.forEach(function (op) {
     if (op.op === 'add' && op.title) {
-      const due = normDue_(op.due);
+      let due = normDue_(op.due);
       if (!due) return;
+      if (batch[Number(op.src)]) due = fixDueBySource_(due, batch[Number(op.src)]);   // AI 날짜 실수 보정
       const src = batch[Number(op.src)] ? batch[Number(op.src)].key : '';
       list.push({ id: newId_(), title: String(op.title).slice(0, 60), due: due, room: room, repeat: op.repeat === 'weekly' ? 'weekly' : '',
                   link: pickLink_(op.link, batch[Number(op.src)], batch),
